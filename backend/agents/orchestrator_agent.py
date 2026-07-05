@@ -111,7 +111,7 @@ class OrchestratorAgent:
         if risk_score <= config.APPROVE_THRESHOLD:
             decision = "approve"
             explanation = "All specialist agents report high confidence. No significant fraud indicators detected."
-        elif risk_score >= config.STEPUP_THRESHOLD:
+        elif risk_score >= config.REJECT_THRESHOLD:
             decision = "reject"
             explanation = f"High risk score ({risk_score:.2f}) indicates probable fraud. Multiple anomalies detected."
         else:

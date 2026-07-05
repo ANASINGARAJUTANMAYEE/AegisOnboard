@@ -60,13 +60,21 @@ class LivenessAgent:
     def __init__(self):
         self.face_mesh = None
         if MEDIAPIPE_AVAILABLE:
-            self.face_mesh = mp.solutions.face_mesh.FaceMesh(
-                static_image_mode=False,
-                max_num_faces=1,
-                refine_landmarks=True,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
+            try:
+                # Wrap in try/except because mediapipe has been restructuring
+                # the legacy solutions API across recent versions. If the import
+                # succeeds but the API shape differs, this prevents a hard crash.
+                self.face_mesh = mp.solutions.face_mesh.FaceMesh(
+                    static_image_mode=False,
+                    max_num_faces=1,
+                    refine_landmarks=True,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+            except (AttributeError, Exception) as e:
+                print(f"[LivenessAgent] MediaPipe FaceMesh init failed: {e}")
+                print("[LivenessAgent] Falling back to simulation mode.")
+                self.face_mesh = None
 
     def generate_challenge(self) -> Dict[str, Any]:
         """

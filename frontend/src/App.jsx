@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import Webcam from 'react-webcam';
 import { Camera, ShieldCheck, Upload, AlertCircle, RefreshCw, Activity, CreditCard, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -6,6 +6,100 @@ import axios from 'axios';
 
 // API Config
 const API_BASE = 'http://localhost:8000';
+
+// ─── Fingerprinting Utilities ───────────────────────────────────────
+
+/**
+ * Generate a real canvas fingerprint hash.
+ * Draws text and shapes to a hidden canvas, then hashes the pixel data.
+ */
+function generateCanvasHash() {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 200;
+    canvas.height = 50;
+    const ctx = canvas.getContext('2d');
+    ctx.textBaseline = 'top';
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#f60';
+    ctx.fillRect(125, 1, 62, 20);
+    ctx.fillStyle = '#069';
+    ctx.fillText('AegisOnboard FP', 2, 15);
+    ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+    ctx.fillText('AegisOnboard FP', 4, 17);
+    // Simple hash of the data URL
+    const dataUrl = canvas.toDataURL();
+    let hash = 0;
+    for (let i = 0; i < dataUrl.length; i++) {
+      const char = dataUrl.charCodeAt(i);
+      hash = ((hash << 5) - hash) + char;
+      hash |= 0;
+    }
+    return Math.abs(hash).toString(16);
+  } catch {
+    return 'canvas_blocked';
+  }
+}
+
+/**
+ * Generate a WebGL fingerprint hash from renderer info.
+ */
+function generateWebGLHash() {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    if (!gl) return 'webgl_unavailable';
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : 'unknown';
+    const vendor = debugInfo ? gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) : 'unknown';
+    const combined = `${renderer}:${vendor}`;
+    let hash = 0;
+    for (let i = 0; i < combined.length; i++) {
+      hash = ((hash << 5) - hash) + combined.charCodeAt(i);
+      hash |= 0;
+    }
+    return Math.abs(hash).toString(16);
+  } catch {
+    return 'webgl_blocked';
+  }
+}
+
+/**
+ * Enumerate connected media devices and return camera labels.
+ * This is the CORRECT way to detect virtual cameras — their names
+ * (like "OBS Virtual Camera") appear in the device label list,
+ * NOT in navigator.userAgent.
+ */
+async function getCameraLabels() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const videoDevices = devices.filter(d => d.kind === 'videoinput');
+    return videoDevices.map(d => d.label || 'unnamed_camera');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Check if any connected camera looks like a virtual camera.
+ * Scans device labels for known virtual camera signatures.
+ */
+function checkVirtualCamera(labels) {
+  const signatures = [
+    'obs virtual', 'obs-camera', 'manycam', 'snap camera',
+    'snapcamera', 'xsplit', 'droidcam', 'iriun', 'epoccam',
+    'virtual cam', 'fake', 'dummy', 'screen capture'
+  ];
+  for (const label of labels) {
+    const lower = label.toLowerCase();
+    for (const sig of signatures) {
+      if (lower.includes(sig)) return true;
+    }
+  }
+  return false;
+}
+
+// ─── Main App ───────────────────────────────────────────────────────
 
 function App() {
   const [step, setStep] = useState(1);
@@ -15,11 +109,28 @@ function App() {
   const [challenge, setChallenge] = useState(null);
   const [verdictData, setVerdictData] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  
+
   const webcamRef = useRef(null);
   const [capturedFrames, setCapturedFrames] = useState([]);
   const frameIntervalRef = useRef(null);
   const [timeLeft, setTimeLeft] = useState(0);
+
+  // ─── Bug 6 Fix: Countdown timer that actually ticks down ──────
+  useEffect(() => {
+    if (step !== 2 || timeLeft <= 0) return;
+
+    const interval = setInterval(() => {
+      setTimeLeft(prev => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [step, timeLeft]);
 
   // Step 1: Start Session & Upload Document
   const handleStartSession = async () => {
@@ -34,13 +145,13 @@ function App() {
         applicant_name: "Demo User",
         metadata: { client: "web" }
       });
-      
+
       setSessionId(response.data.session_id);
       setChallenge(response.data.challenge);
       setStep(2);
-      
-      // Start liveness capture timer
-      setTimeLeft(10); // 10 seconds for challenge
+
+      // Start the countdown timer
+      setTimeLeft(10);
     } catch (error) {
       console.error("Failed to start session:", error);
       alert("Backend API is not running. Please start the FastAPI server.");
@@ -63,9 +174,9 @@ function App() {
   // Step 2: Liveness Challenge & Verification
   const startCapturing = useCallback(() => {
     if (frameIntervalRef.current) return;
-    
+
     setCapturedFrames([]);
-    
+
     // Capture a frame every 300ms for 5 seconds
     let captures = [];
     frameIntervalRef.current = setInterval(() => {
@@ -94,15 +205,25 @@ function App() {
 
     setIsProcessing(true);
     try {
-      // Collect device fingerprint
+      // ─── Bug 4 Fix: Real device fingerprinting ──────────────
+      // Generate actual canvas and WebGL fingerprints (not mocked)
+      const canvasHash = generateCanvasHash();
+      const webglHash = generateWebGLHash();
+
+      // Enumerate real camera devices and check for virtual cameras
+      // Camera names like "OBS Virtual Camera" appear here, not in userAgent
+      const cameraLabels = await getCameraLabels();
+      const isVirtual = checkVirtualCamera(cameraLabels);
+
       const fp = {
         user_agent: navigator.userAgent,
-        canvas_hash: "mock_canvas_hash_123", // In a real app, generate actual canvas fingerprint
-        webgl_hash: "mock_webgl_hash_456",
+        canvas_hash: canvasHash,
+        webgl_hash: webglHash,
         screen_resolution: `${window.screen.width}x${window.screen.height}`,
         platform: navigator.platform,
-        is_virtual_camera: false,
-        ip_address: "192.168.1.1",
+        is_virtual_camera: isVirtual,
+        camera_labels: cameraLabels,
+        ip_address: "192.168.1.1",  // Server would determine real IP
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
       };
 
@@ -114,11 +235,12 @@ function App() {
         device_fingerprint: fp,
         challenge_response: { challenge_type: challenge?.challenge_type }
       });
-      
+
       setVerdictData(response.data);
       if (response.data.decision === 'step_up' && response.data.step_up_challenge) {
         setChallenge(response.data.step_up_challenge);
-        // Don't change step, stay on webcam
+        setTimeLeft(10);  // Reset timer for new challenge
+        // Stay on webcam step
       } else {
         setStep(3);
       }
@@ -138,6 +260,7 @@ function App() {
     setChallenge(null);
     setVerdictData(null);
     setCapturedFrames([]);
+    setTimeLeft(0);
   };
 
   return (
@@ -166,10 +289,10 @@ function App() {
 
       <main className="main-content">
         <AnimatePresence mode="wait">
-          
+
           {/* STEP 1: DOCUMENT UPLOAD */}
           {step === 1 && (
-            <motion.div 
+            <motion.div
               key="step1"
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
@@ -179,15 +302,15 @@ function App() {
             >
               <h2>Upload Identity Document</h2>
               <p>Upload a clear photo of your ID for forensic analysis.</p>
-              
+
               <div style={{ marginBottom: '1.5rem' }}>
                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-secondary)' }}>Document Type</label>
-                <select 
-                  value={documentType} 
+                <select
+                  value={documentType}
                   onChange={(e) => setDocumentType(e.target.value)}
-                  style={{ 
-                    width: '100%', padding: '0.75rem', borderRadius: '8px', 
-                    background: 'rgba(255,255,255,0.05)', color: 'white', border: '1px solid var(--border)' 
+                  style={{
+                    width: '100%', padding: '0.75rem', borderRadius: '8px',
+                    background: 'rgba(255,255,255,0.05)', color: 'white', border: '1px solid var(--border)'
                   }}
                 >
                   <option value="aadhaar">Aadhaar Card</option>
@@ -196,7 +319,7 @@ function App() {
                 </select>
               </div>
 
-              <div 
+              <div
                 className={`upload-area ${documentImage ? 'active' : ''}`}
                 onClick={() => document.getElementById('file-upload').click()}
               >
@@ -213,18 +336,18 @@ function App() {
                     </div>
                   </>
                 )}
-                <input 
-                  id="file-upload" 
-                  type="file" 
-                  accept="image/jpeg, image/png" 
+                <input
+                  id="file-upload"
+                  type="file"
+                  accept="image/jpeg, image/png"
                   style={{ display: 'none' }}
                   onChange={handleDocumentUpload}
                 />
               </div>
 
               <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end' }}>
-                <button 
-                  className="btn btn-primary" 
+                <button
+                  className="btn btn-primary"
                   onClick={handleStartSession}
                   disabled={!documentImage || isProcessing}
                 >
@@ -236,7 +359,7 @@ function App() {
 
           {/* STEP 2: WEBCAM LIVENESS */}
           {step === 2 && (
-            <motion.div 
+            <motion.div
               key="step2"
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
@@ -246,9 +369,9 @@ function App() {
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <h2 style={{ margin: 0 }}>Liveness Verification</h2>
-                {isProcessing && <div style={{ color: 'var(--accent-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><RefreshCw className="spin" size={16} /> Processing AI Agents...</div>}
+                {isProcessing && <div style={{ color: 'var(--accent-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}><RefreshCw className="spin" size={16} /> Analyzing...</div>}
               </div>
-              
+
               <div className="webcam-container" style={{ height: '450px' }}>
                 <Webcam
                   audio={false}
@@ -261,17 +384,28 @@ function App() {
                     setTimeout(startCapturing, 1000);
                   }}
                 />
-                
+
                 {challenge && !isProcessing && (
                   <div className="challenge-overlay">
-                    <h3 className="challenge-text">{challenge.instruction}</h3>
-                    {challenge.value && (
+                    <h3 className="challenge-text">
+                      {challenge.challenge_instruction || challenge.instruction}
+                    </h3>
+                    {(challenge.challenge_value || challenge.value) && (
                       <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'var(--accent-primary)', letterSpacing: '4px', margin: '10px 0' }}>
-                        {challenge.value}
+                        {challenge.challenge_value || challenge.value}
                       </div>
                     )}
                     <div className="challenge-timer">
-                      <div className="timer-fill" style={{ width: `${(timeLeft / 10) * 100}%` }}></div>
+                      <div
+                        className="timer-fill"
+                        style={{
+                          width: `${(timeLeft / 10) * 100}%`,
+                          transition: 'width 1s linear'
+                        }}
+                      ></div>
+                    </div>
+                    <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', color: 'rgba(255,255,255,0.6)' }}>
+                      {timeLeft}s remaining
                     </div>
                   </div>
                 )}
@@ -281,7 +415,7 @@ function App() {
 
           {/* STEP 3: VERDICT */}
           {step === 3 && verdictData && (
-            <motion.div 
+            <motion.div
               key="step3"
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -294,15 +428,15 @@ function App() {
                   {verdictData.decision === 'step_up' && <AlertCircle size={40} />}
                   {verdictData.decision === 'reject' && <Activity size={40} />}
                 </div>
-                
-                <h1 style={{ 
-                  color: verdictData.decision === 'approve' ? 'var(--success)' : 
-                         verdictData.decision === 'reject' ? 'var(--danger)' : 'var(--warning)' 
+
+                <h1 style={{
+                  color: verdictData.decision === 'approve' ? 'var(--success)' :
+                    verdictData.decision === 'reject' ? 'var(--danger)' : 'var(--warning)'
                 }}>
-                  {verdictData.decision === 'approve' ? 'Approved' : 
-                   verdictData.decision === 'reject' ? 'Rejected' : 'Manual Review Required'}
+                  {verdictData.decision === 'approve' ? 'Approved' :
+                    verdictData.decision === 'reject' ? 'Rejected' : 'Manual Review Required'}
                 </h1>
-                
+
                 <p style={{ fontSize: '1.1rem', maxWidth: '80%', margin: '0 auto' }}>
                   {verdictData.explanation}
                 </p>
@@ -315,12 +449,12 @@ function App() {
                     </span>
                   </div>
                   <div className="risk-bar-bg">
-                    <div 
-                      className="risk-bar-fill" 
-                      style={{ 
+                    <div
+                      className="risk-bar-fill"
+                      style={{
                         width: `${verdictData.risk_score * 100}%`,
-                        background: verdictData.risk_score > 0.7 ? 'var(--danger)' : 
-                                    verdictData.risk_score > 0.3 ? 'var(--warning)' : 'var(--success)'
+                        background: verdictData.risk_score > 0.7 ? 'var(--danger)' :
+                          verdictData.risk_score > 0.3 ? 'var(--warning)' : 'var(--success)'
                       }}
                     ></div>
                   </div>
@@ -328,7 +462,7 @@ function App() {
 
                 <div className="verdict-details">
                   <h4 style={{ marginBottom: '1rem', color: 'var(--text-secondary)' }}>Agent Diagnostics</h4>
-                  
+
                   {verdictData.agent_verdicts.map((agent, idx) => {
                     const isPass = ['pass', 'real', 'authentic', 'clean'].includes(agent.verdict);
                     return (
@@ -358,7 +492,11 @@ function App() {
                   <code style={{ color: 'var(--accent-primary)', wordBreak: 'break-all' }}>{verdictData.audit_hash}</code>
                 </div>
 
-                <div style={{ marginTop: '2.5rem' }}>
+                <div style={{ marginTop: '1rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                  Total processing time: {verdictData.processing_time_ms}ms
+                </div>
+
+                <div style={{ marginTop: '2rem' }}>
                   <button className="btn btn-secondary" onClick={resetDemo}>
                     Start New Session
                   </button>
@@ -369,7 +507,7 @@ function App() {
 
         </AnimatePresence>
       </main>
-      
+
       <style>{`
         .spin { animation: spin 2s linear infinite; }
         @keyframes spin { 100% { transform: rotate(360deg); } }

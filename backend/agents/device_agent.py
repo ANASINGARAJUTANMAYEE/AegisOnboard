@@ -78,27 +78,43 @@ class DeviceAgent:
         """
         Check for virtual camera drivers that could be used
         for camera injection attacks (playing pre-recorded video).
+
+        We check THREE sources for virtual camera evidence:
+        1. camera_labels: Device labels from navigator.mediaDevices.enumerateDevices()
+           This is the CORRECT place to find camera names like "OBS Virtual Camera".
+        2. user_agent: Rarely contains camera info, but some injection tools modify it.
+        3. is_virtual_camera: Client-side boolean flag from JavaScript detection.
         """
         user_agent = fingerprint.get("user_agent", "").lower()
         is_virtual = fingerprint.get("is_virtual_camera", None)
+        camera_labels = fingerprint.get("camera_labels", [])  # From enumerateDevices()
 
         detected_signatures = []
 
-        # Check user agent for virtual camera references
+        # Primary check: scan camera device labels from enumerateDevices()
+        # This is where virtual camera names actually appear (not in user_agent)
+        for label in camera_labels:
+            label_lower = label.lower()
+            for sig in VIRTUAL_CAMERA_SIGNATURES:
+                if sig in label_lower:
+                    detected_signatures.append(f"camera_label:{sig}")
+
+        # Secondary check: scan user_agent as a fallback
         for sig in VIRTUAL_CAMERA_SIGNATURES:
             if sig in user_agent:
-                detected_signatures.append(sig)
+                detected_signatures.append(f"user_agent:{sig}")
 
-        # Client-side virtual camera detection (from JavaScript)
+        # Tertiary: client-side JavaScript detection
         client_detected = is_virtual is True
 
-        # Combined result
+        # Combined result: any positive signal is suspicious
         is_suspicious = len(detected_signatures) > 0 or client_detected
 
         return {
             "virtual_camera_detected": is_suspicious,
             "detected_signatures": detected_signatures,
             "client_side_detection": client_detected,
+            "camera_labels_checked": len(camera_labels),
             "risk_level": "high" if is_suspicious else "low",
         }
 

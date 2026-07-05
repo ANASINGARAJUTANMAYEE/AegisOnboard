@@ -22,7 +22,10 @@ class Config:
     # Sessions with risk score below this are auto-approved
     APPROVE_THRESHOLD: float = float(os.getenv("APPROVE_THRESHOLD", "0.3"))
     # Sessions with risk score above this are rejected; between approve and reject = step-up
-    STEPUP_THRESHOLD: float = float(os.getenv("STEPUP_THRESHOLD", "0.7"))
+    REJECT_THRESHOLD: float = float(os.getenv("REJECT_THRESHOLD", "0.7"))
+
+    # Maximum number of step-up challenges before auto-rejecting
+    MAX_STEPUP_ATTEMPTS: int = int(os.getenv("MAX_STEPUP_ATTEMPTS", "2"))
 
     # --- Agent Weights (for weighted ensemble scoring) ---
     AGENT_WEIGHTS: dict = {

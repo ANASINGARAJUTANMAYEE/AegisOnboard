@@ -1,60 +1,67 @@
 """
 AegisOnboard Risk Scorer
 Calculates a unified, deterministic risk score from multiple agent verdicts.
+
+Convention used across ALL agents:
+    - confidence = probability that the subject is GENUINE (0.0 to 1.0)
+    - High confidence + positive verdict ("pass", "real", "clean", "authentic") = safe
+    - Low confidence + negative verdict ("fail", "synthetic", "suspicious", "forged") = fraud
 """
 
 from typing import Dict, Any
 from backend.config import config
 
+
 def compute_risk_score(agent_reports: Dict[str, Any]) -> float:
     """
     Compute a weighted ensemble risk score based on agent confidence levels.
-    
-    Risk score range: 0.0 (Perfectly safe) to 1.0 (Definite fraud)
-    
+
+    Risk score range: 0.0 (perfectly safe) to 1.0 (definite fraud)
+
     Logic:
-    - If an agent says "pass/real/clean" -> risk contribution = (1.0 - confidence) * weight
-    - If an agent says "fail/synthetic/suspicious" -> risk contribution = confidence * weight
+        For ANY verdict, risk contribution = (1.0 - confidence) * weight
+        Because confidence always means "probability genuine":
+          - confidence 0.95 on "pass"  -> risk = 0.05 (low, correct)
+          - confidence 0.10 on "fail"  -> risk = 0.90 (high, correct)
+          - confidence 0.10 on "synthetic" -> risk = 0.90 (high, correct)
+
+    This unified formula works regardless of verdict label, because
+    every agent already encodes its belief about genuineness into the
+    confidence value itself.
     """
-    
+
     total_risk = 0.0
-    weights = config.AGENT_WEIGHTS
-    
-    # Normalize weights just in case
+    weights = config.AGENT_WEIGHTS.copy()
+
+    # Normalize weights so they sum to 1.0
     weight_sum = sum(weights.values())
     if weight_sum > 0:
         weights = {k: v / weight_sum for k, v in weights.items()}
     else:
-        weights = {"liveness": 0.25, "deepfake": 0.25, "document": 0.25, "device": 0.25}
+        weights = {
+            "liveness": 0.25,
+            "deepfake": 0.25,
+            "document": 0.25,
+            "device": 0.25,
+        }
 
     for agent_name, report in agent_reports.items():
         weight = weights.get(agent_name, 0.0)
-        verdict = report.get("verdict", "")
-        confidence = report.get("confidence", 0.0)
-        
-        # Determine if the verdict is "positive" (genuine) or "negative" (fraudulent)
-        positive_verdicts = ["pass", "real", "authentic", "clean"]
-        negative_verdicts = ["fail", "synthetic", "forged", "suspicious"]
-        
-        if verdict in positive_verdicts:
-            # High confidence it's real = low risk
-            # E.g., confidence 0.9 -> risk contribution 0.1
-            agent_risk = 1.0 - confidence
-        elif verdict in negative_verdicts:
-            # High confidence it's fake = high risk
-            # E.g., confidence 0.9 -> risk contribution 0.9
-            # Boost negative risk slightly to be safe
-            agent_risk = min(1.0, confidence * 1.2)
-        else:
-            # Unknown verdict -> assume medium-high risk
-            agent_risk = 0.6
-            
+        confidence = report.get("confidence", 0.5)
+
+        # Risk is simply the inverse of confidence in genuineness.
+        # This is correct for BOTH positive and negative verdicts because
+        # all agents use the same convention: confidence = P(genuine).
+        agent_risk = 1.0 - confidence
+
+        # Clamp to valid range
+        agent_risk = max(0.0, min(1.0, agent_risk))
+
         total_risk += agent_risk * weight
 
-    # Apply non-linear scaling (logistic-like curve) to polarize scores
-    # This pushes borderline scores toward the edges
-    # formula: x^2 (if x<0.5) or 1-(1-x)^2 (if x>=0.5), softened
-    
+    # Apply non-linear scaling to polarize borderline scores.
+    # Scores near 0 stay near 0, scores near 1 stay near 1,
+    # but the middle range gets pushed toward the edges.
     if total_risk < 0.5:
         scaled_risk = total_risk * (0.5 + total_risk)
     else:
