@@ -11,7 +11,7 @@ This is the ONLY file you need to run. It handles:
 Usage:
     python start_aegisonboard.py
 
-Author: Tanmayee Anasingaraju
+Author: Tanmayee Anasingaraju & Himanshu Yadav
 """
 
 import os
@@ -92,10 +92,9 @@ def print_banner():
     │  {Colors.YELLOW}Theme:{Colors.RESET}        Pillar 01 — Customer Acquisition       │
     │                 Agentic AI & Emerging Tech              │
     │  {Colors.YELLOW}Hackathon:{Colors.RESET}    SBI Hackathon @ Global Fintech Fest 2026│
-    │  {Colors.YELLOW}Developer:{Colors.RESET}    Tanmayee Anasingaraju                   │
-    │  {Colors.YELLOW}Institution:{Colors.RESET}  SNIST (Sreenidhi Institute of Science   │
-    │                 and Technology)                          │
-    │  {Colors.YELLOW}Email:{Colors.RESET}        atanmayee10@gmail.com                   │
+    │  {Colors.YELLOW}Developer:{Colors.RESET}    Tanmayee Anasingaraju & Himanshu Yadav  │
+    │  {Colors.YELLOW}Institution:{Colors.RESET}  National Forensic Science University,   │
+    │                Tripura Campus                          │
     └────────────────────────────────────────────────────────┘
 """
     print(banner)
