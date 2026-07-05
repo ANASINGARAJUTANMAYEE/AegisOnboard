@@ -21,6 +21,9 @@ import signal
 import subprocess
 import webbrowser
 import shutil
+import threading
+import socket
+import datetime
 from pathlib import Path
 
 # ──────────────────────────────────────────────────────────
@@ -165,7 +168,7 @@ def check_prerequisites():
 
     try:
         npm_version = subprocess.check_output(
-            ["npm", "--version"], stderr=subprocess.DEVNULL, shell=True
+            ["npm", "--version"], stderr=subprocess.DEVNULL, shell=(sys.platform == "win32")
         ).decode().strip()
         print_success(f"npm {npm_version}")
     except Exception:
@@ -253,7 +256,7 @@ def install_frontend_dependencies():
             cwd=str(FRONTEND_DIR),
             capture_output=True,
             text=True,
-            shell=True,
+            shell=(sys.platform == "win32"),
         )
         if result.returncode == 0:
             print_success("Frontend packages installed successfully.")
@@ -267,52 +270,91 @@ def install_frontend_dependencies():
 
 
 # ──────────────────────────────────────────────────────────
-# Step 4: Create .env if it doesn't exist
+# Step 4: Create/Verify .env file
 # ──────────────────────────────────────────────────────────
 def setup_env_file():
     """
-    Copy .env.example to .env if .env doesn't already exist.
-    Prompts the user for their Gemini API key.
+    Ensure .env exists and has a valid Gemini API key.
+    Prompts the user if the key is missing or default.
     """
+    print_step(4, 6, "Environment Variables")
 
     env_file = PROJECT_ROOT / ".env"
     env_example = PROJECT_ROOT / ".env.example"
 
-    if env_file.exists():
-        print_info(".env file already exists.")
-        return
+    if not env_file.exists():
+        if env_example.exists():
+            shutil.copy(str(env_example), str(env_file))
+            print_success("Created .env from .env.example")
+        else:
+            print_warning("No .env.example found. Creating minimal .env...")
+            with open(env_file, "w") as f:
+                f.write("GEMINI_API_KEY=\nAPPROVE_THRESHOLD=0.3\nREJECT_THRESHOLD=0.7\n")
 
-    if env_example.exists():
-        shutil.copy(str(env_example), str(env_file))
-        print_success("Created .env from .env.example")
+    with open(env_file, "r") as f:
+        content = f.read()
 
-        # Ask for Gemini API key
+    needs_key = False
+    if "GEMINI_API_KEY=" not in content:
+        content += "\nGEMINI_API_KEY=\n"
+        needs_key = True
+    elif "your_gemini_api_key_here" in content or "GEMINI_API_KEY=\n" in content or content.endswith("GEMINI_API_KEY="):
+        needs_key = True
+
+    if needs_key:
         print()
+        print(f"  {Colors.CYAN}ℹ Your Gemini API key will be saved locally on your system only.{Colors.RESET}")
         api_key = input(
             f"  {Colors.YELLOW}Enter your Gemini API key (or press Enter to skip): {Colors.RESET}"
         ).strip()
-
+        
         if api_key:
-            # Read current .env and replace the placeholder
-            with open(env_file, "r") as f:
-                content = f.read()
-            content = content.replace("your_gemini_api_key_here", api_key)
+            import re
+            content = re.sub(r'GEMINI_API_KEY=.*', f'GEMINI_API_KEY={api_key}', content)
             with open(env_file, "w") as f:
                 f.write(content)
-            print_success("Gemini API key saved to .env")
+            print_success("Gemini API key securely saved to .env")
         else:
             print_warning(
-                "No API key provided. The system will use the deterministic "
-                "fallback scorer instead of LLM reasoning."
+                "No API key provided. System will use deterministic fallback."
             )
     else:
-        print_warning("No .env.example found. Creating minimal .env...")
-        with open(env_file, "w") as f:
-            f.write("GEMINI_API_KEY=\nAPPROVE_THRESHOLD=0.3\nREJECT_THRESHOLD=0.7\n")
+        print_success("API key is already configured.")
 
 
 # ──────────────────────────────────────────────────────────
-# Step 5: Launch servers
+# Step 5: System Diagnostics
+# ──────────────────────────────────────────────────────────
+def get_system_info():
+    """Fetches local IP addresses and default browser info."""
+    print_step(5, 6, "System Diagnostics")
+    
+    hostname = socket.gethostname()
+    try:
+        ipv4 = socket.gethostbyname(hostname)
+        print_info(f"Local IPv4 Address: {ipv4}")
+    except Exception:
+        print_info("Local IPv4 Address: Unknown")
+        
+    try:
+        addr_infos = socket.getaddrinfo(hostname, None, socket.AF_INET6)
+        ipv6_addrs = [info[4][0] for info in addr_infos if info[4][0] != '::1']
+        if ipv6_addrs:
+            print_info(f"Local IPv6 Address: {ipv6_addrs[0]}")
+        else:
+            print_info("Local IPv6 Address: None")
+    except Exception:
+        print_info("Local IPv6 Address: Unknown")
+
+    try:
+        browser = webbrowser.get()
+        browser_name = getattr(browser, 'name', type(browser).__name__)
+        print_info(f"Default Browser: {browser_name}")
+    except Exception:
+        print_info("Default Browser: Unknown")
+
+# ──────────────────────────────────────────────────────────
+# Step 6: Launch servers
 # ──────────────────────────────────────────────────────────
 def launch_backend():
     """
@@ -353,7 +395,7 @@ def launch_frontend():
         cwd=str(FRONTEND_DIR),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        shell=True,
+        shell=(sys.platform == "win32"),
     )
 
     processes.append(("Frontend", proc))
@@ -428,8 +470,11 @@ def main():
     # ── Environment file ──
     setup_env_file()
 
+    # ── System Diagnostics ──
+    get_system_info()
+
     # ── Launch ──
-    print_step(5, 5, "Launching AegisOnboard")
+    print_step(6, 6, "Launching AegisOnboard")
 
     backend_proc = launch_backend()
 
@@ -470,20 +515,55 @@ def main():
   └──────────────────────────────────────────────────────┘
   {Colors.RESET}""")
 
+    def stream_output(proc, name, color, log_file_obj):
+        """Read lines from a subprocess and write to terminal + log file."""
+        for line_bytes in iter(proc.stdout.readline, b''):
+            line = line_bytes.decode("utf-8", errors="replace").rstrip()
+            if not line:
+                continue
+            
+            # Log to file
+            timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            log_file_obj.write(f"[{timestamp}] [{name}] {line}\n")
+            log_file_obj.flush()
+            
+            # Print to terminal
+            print(f"  {color}[{name}]{Colors.RESET} {line}")
+
+    # Set up logging
+    timestamp_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_file_path = PROJECT_ROOT / f"aegisonboard_run_{timestamp_str}.log"
+    print_info(f"Logging all output to {log_file_path.name}")
+    
+    log_file = open(log_file_path, "a", encoding="utf-8")
+    
+    backend_thread = threading.Thread(
+        target=stream_output, 
+        args=(backend_proc, "backend", Colors.DIM, log_file), 
+        daemon=True
+    )
+    backend_thread.start()
+    
+    frontend_thread = threading.Thread(
+        target=stream_output, 
+        args=(frontend_proc, "frontend", Colors.CYAN, log_file), 
+        daemon=True
+    )
+    frontend_thread.start()
+
     # Stream backend output to terminal so the user can see logs
     try:
         while True:
-            output = backend_proc.stdout.readline()
-            if output:
-                line = output.decode("utf-8", errors="replace").strip()
-                if line:
-                    print(f"  {Colors.DIM}[backend]{Colors.RESET} {line}")
-            elif backend_proc.poll() is not None:
-                print_error("Backend process exited unexpectedly.")
+            time.sleep(1)
+            # If both processes have exited
+            if backend_proc.poll() is not None and frontend_proc.poll() is not None:
+                print_error("All processes exited unexpectedly.")
                 cleanup()
                 break
     except KeyboardInterrupt:
         cleanup()
+    finally:
+        log_file.close()
 
 
 if __name__ == "__main__":

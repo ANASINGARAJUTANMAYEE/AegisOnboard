@@ -46,14 +46,12 @@ python start_aegisonboard.py
 ```
 
 This single script handles everything:
-1. Shows project information
-2. Checks that Python 3.9+ and Node.js are installed
-3. Asks to install Python dependencies from `requirements.txt`
-4. Installs frontend npm packages if needed
-5. Creates `.env` from `.env.example` (prompts for Gemini API key)
-6. Starts the FastAPI backend on port 8000
-7. Starts the Vite frontend on port 5173
-8. Opens your browser automatically
+1. Shows the project banner and checks all prerequisites (Python 3.9+, Node.js).
+2. Sets up your Python and Node environments safely (cross-platform compatible!).
+3. Securely prompts for your Gemini API key if it's missing (it only saves locally to your `.env` file).
+4. Runs a quick system diagnostic (fetches your local IPv4/IPv6 and default browser).
+5. Boots up both the FastAPI backend and Vite frontend simultaneously.
+6. Opens the app in your browser and streams all live logs (from both backend and frontend) straight to your terminal and a local log file for easy debugging.
 
 Press **Ctrl+C** to stop everything cleanly.
 
@@ -217,11 +215,10 @@ When the system is running the onboarding, there's no human to notice that somet
 
 ---
 
-## Author
+## Authors
 
-**Tanmayee Anasingaraju**
-SNIST (Sreenidhi Institute of Science and Technology)
-📧 atanmayee10@gmail.com
+**Tanmayee Anasingaraju & Himanshu Yadav**
+National Forensic Science University, Tripura Campus
 
 ---
 
